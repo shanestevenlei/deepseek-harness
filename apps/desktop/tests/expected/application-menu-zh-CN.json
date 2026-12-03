@@ -16,6 +16,9 @@
     "type": "separator"
   },
   {
+    "label": "重启应用与 Host"
+  },
+  {
     "role": "toggleDevTools",
     "label": "开发者工具"
   },

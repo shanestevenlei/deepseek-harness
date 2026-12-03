@@ -80,6 +80,11 @@ let shuttingDown = false
  * development restart command. The installer handoff has its own before-quit branch.
  */
 let skipQuitConfirmation = false
+/**
+ * Set by the application-menu restart in a packaged build: the quit that follows relaunches once the
+ * confirmation approves. A cancelled confirmation clears it, so the next quit only quits.
+ */
+let restartAfterQuit = false
 let windowsLanguage: string | undefined = readDesktopLocaleCache(app.getPath('userData'))
 /**
  * Whether the backend has reached ready: false until the first ready, back to
@@ -1200,6 +1205,21 @@ async function main(): Promise<void> {
       { role: 'hideOthers', label: currentDesktopLocale().messages.hideOtherApplications },
       { role: 'unhide', label: currentDesktopLocale().messages.showAllApplications }, { type: 'separator' }]
     : []
+  /**
+   * Restart from the application menu. A development build relaunches immediately, without the quit
+   * confirmation; a packaged build asks through that confirmation first, so tasks in progress are
+   * never dropped without a prompt, and relaunches once the quit finishes.
+   */
+  const requestRestart = (): void => {
+    if (quitting) return
+    if (development) {
+      app.relaunch()
+      quitWithoutConfirmation()
+      return
+    }
+    restartAfterQuit = true
+    app.quit()
+  }
   const applicationItems = (): MenuItemConstructorOptions[] => [
     // Windows has no system About panel; Electron's fallback is a plain
     // message box, so the shell shows its own dimmed dialog instead.
@@ -1212,14 +1232,8 @@ async function main(): Promise<void> {
     ...process.platform === 'darwin' || process.platform === 'win32'
       ? [{ label: currentDesktopLocale().messages.cliCommandMenu, click: () => { void commandManager.show() } }] : [],
     { type: 'separator' },
-    ...development ? [
-      { label: currentDesktopLocale().messages.reloadPageMenu, role: 'reload' as const },
-      { label: currentDesktopLocale().messages.restartAppHostMenu, click: () => {
-        if (quitting) return
-        app.relaunch()
-        quitWithoutConfirmation()
-      } },
-    ] : [],
+    ...development ? [{ label: currentDesktopLocale().messages.reloadPageMenu, role: 'reload' as const }] : [],
+    { label: currentDesktopLocale().messages.restartAppHostMenu, click: () => { requestRestart() } },
     { role: 'toggleDevTools', label: currentDesktopLocale().messages.toggleDevToolsMenu },
     { type: 'separator' },
     ...hideCommands,
@@ -1499,6 +1513,8 @@ async function main(): Promise<void> {
   })
   if (process.platform !== 'win32') powerMonitor.on('shutdown', () => { sessionEnding = true })
   const finishQuit = (): void => {
+    const relaunch = restartAfterQuit
+    restartAfterQuit = false
     quitting = true
     shuttingDown = true
     updateJournal?.action('quit-requested')
@@ -1519,7 +1535,7 @@ async function main(): Promise<void> {
       platformView.dispose(),
       disposeFileDrag(),
     ].map(cleanup => cleanup.catch((error: unknown) => { console.error(error) })))
-      .then(() => { app.quit() })
+      .then(() => { if (relaunch) app.relaunch(); app.quit() })
   }
   app.on('before-quit', (event) => {
     if (shellInstallerOwnsQuit) {
@@ -1540,6 +1556,7 @@ async function main(): Promise<void> {
     void quitConfirmation.confirm().then((approved) => {
       if (quitting || shellInstallerOwnsQuit) return
       if (approved) { finishQuit(); return }
+      restartAfterQuit = false
       // A quit that started from closing the welcome window destroyed it; a cancelled quit needs it back.
       if (!enteredWorkspace && !recovery.active) void showWelcome().catch((error: unknown) => { reportFatal(error, 'main') })
     }).catch((error: unknown) => { console.error(error); if (!quitting && !shellInstallerOwnsQuit) finishQuit() })

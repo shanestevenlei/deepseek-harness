@@ -16,6 +16,9 @@
     "type": "separator"
   },
   {
+    "label": "Restart App and Host"
+  },
+  {
     "role": "toggleDevTools",
     "label": "Developer tools"
   },
