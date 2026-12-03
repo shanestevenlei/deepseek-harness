@@ -13,12 +13,23 @@
  * Through the browser's hookContext, the shell also hands it the scroller hook
  * that continues wheel scrolling over the sidebar viewport into its list.
  *
+ * Hovering the settled rail widens this same column into a floating card over
+ * the conversation (`.railFlyout`): the frame's grid track stays at the rail
+ * width, so opening the card never reflows the conversation, and the card is
+ * the expanded sidebar — the rail's controls turn into labelled rows rather
+ * than a second, separately mounted copy of the content. The intent delays
+ * live below; leaving the card cancels a pending open and closes it after the
+ * grace period. Pointer-only by design: a touch or coarse-pointer client gets
+ * no hover card, and the rail's own toggle is the keyboard path to the same
+ * content.
+ *
  * The column also owns whether the scroll regions nested in it draw a
  * scrollbar at all: the shell tracks the pointer and rebinds ui-theme's
  * scrollbar indirection away while it is elsewhere, so a list the user is not
  * pointing at carries no bar.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { FocusEvent, PointerEvent as ReactPointerEvent } from 'react'
 import clsx from 'clsx'
 import {
   FishLogo, IconAppsAddOutlineRegular, IconNewChatOutlineMedium, IconNewChatOutlineRegular,
@@ -44,6 +55,27 @@ const COLLAPSE_SETTLE_MS = 150
  * edge — on the way to the conversation, or around a portalled menu.
  */
 const SCROLLBAR_LINGER_MS = 2000
+
+/**
+ * Hover-intent delays for the rail's flyout card. Opening waits out a pointer
+ * crossing the rail on its way elsewhere; closing waits out the move between
+ * the rail's edge and the card, which the widened column keeps continuous.
+ */
+const RAIL_FLYOUT_OPEN_MS = 150
+
+/** How long the flyout card survives the pointer leaving it. */
+const RAIL_FLYOUT_CLOSE_MS = 180
+
+/** Time to keep the wide content mounted during the flyout's 200ms transition. */
+const RAIL_FLYOUT_MOTION_MS = 200
+
+/**
+ * Ceiling for the hover card's width. The card overlays the conversation, so it
+ * never takes a dragged-wide preference: it stops at a comfortable reading
+ * width and keeps the centre legible beside it.
+ */
+const RAIL_FLYOUT_MAX_WIDTH = 320
+const RAIL_FLYOUT_DEFAULT_WIDTH = 280
 
 /** Format complete-build metadata for the local brand badge. */
 function localBuildVersion(): string | undefined {
@@ -186,7 +218,6 @@ export function SidebarRoot({
     return () => { window.clearTimeout(timer) }
   }, [collapsed, drawer])
   const windowsTitlebar = document.documentElement.hasAttribute('data-windows-titlebar')
-  const wide = drawer || (windowsTitlebar ? !collapsed : !collapsed || !settled)
   const [scrollHandoff] = useState(createScrollHandoff)
   const sectionHookContext = useMemo<SidebarSectionHookContext>(
     () => ({ useSectionScroller: scrollHandoff.useSectionScroller }), [scrollHandoff],
@@ -203,7 +234,7 @@ export function SidebarRoot({
   // Freeze the content at its expanded width while it fades out (collapsed
   // && wide): the sliding column then clips it instead of reflowing it. The
   // rail layout (.collapsed styles) only applies once the fade settles.
-  const lastWideWidth = useRef(width)
+  const lastWideWidth = useRef(collapsed && !drawer ? RAIL_FLYOUT_DEFAULT_WIDTH : width)
   if (drawer || !collapsed) lastWideWidth.current = width
 
   // A closed drawer returns to the static rail; only a live collapse fades it in.
@@ -216,17 +247,19 @@ export function SidebarRoot({
   // hide rather than restarting from a hidden bar.
   const column = useRef<HTMLDivElement>(null)
   const sidebarFocus = useRef<Element | null>(null)
+  const darwinDesktop = isDarwinDesktop()
+  const headerOpener = drawer || darwinDesktop && !windowsTitlebar
   useModalLayer(column, drawer && !collapsed, toggleSidebar)
   useLayoutEffect(() => {
     if (!collapsed) return
     const controlled = sidebarFocus.current?.getAttribute('aria-controls')?.split(/\s+/) ?? []
     const ownsMenuFocus = controlled.some(id => document.getElementById(id)?.contains(document.activeElement))
     if (sidebarFocus.current !== document.activeElement && !ownsMenuFocus) return
-    const opener = drawer
+    const opener = headerOpener
       ? column.current?.ownerDocument.querySelector<HTMLElement>('[data-sidebar-opener]')
       : column.current?.querySelector<HTMLElement>('[data-sidebar-toggle]')
     if (opener != null && !isBehindModal(opener)) focusWithoutRing(opener, { preventScroll: true })
-  }, [drawer, collapsed])
+  }, [headerOpener, collapsed])
   const [pointerInside, setPointerInside] = useState(false)
   const lingerTimer = useRef<number | undefined>(undefined)
   const armLinger = (): void => {
@@ -240,6 +273,93 @@ export function SidebarRoot({
     window.clearTimeout(lingerTimer.current)
     lingerTimer.current = undefined
   }
+  // A hover card needs a pointer that can hover: touch and coarse-pointer
+  // clients keep the plain rail and reach the content through its toggle.
+  const [hoverPointer] = useState(() => typeof window.matchMedia === 'function'
+    && window.matchMedia('(hover: hover) and (pointer: fine)').matches)
+  const flyoutEligible = collapsed && !drawer && !windowsTitlebar && hoverPointer && settled
+  const [railFlyout, setRailFlyout] = useState<'closed' | 'open' | 'closing'>('closed')
+  const flyout = flyoutEligible && railFlyout !== 'closed'
+  const flyoutTimer = useRef<number | undefined>(undefined)
+  const overColumn = useRef(false)
+  const clearFlyoutTimer = useCallback((): void => {
+    window.clearTimeout(flyoutTimer.current)
+    flyoutTimer.current = undefined
+  }, [])
+  const closeFlyout = useCallback((): void => {
+    clearFlyoutTimer()
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setRailFlyout('closed')
+      return
+    }
+    setRailFlyout('closing')
+    flyoutTimer.current = window.setTimeout(() => {
+      flyoutTimer.current = undefined
+      setRailFlyout('closed')
+    }, RAIL_FLYOUT_MOTION_MS)
+  }, [clearFlyoutTimer])
+  useEffect(() => {
+    if (!flyoutEligible) {
+      clearFlyoutTimer()
+      setRailFlyout('closed')
+    }
+  }, [flyoutEligible, clearFlyoutTimer])
+  useEffect(() => clearFlyoutTimer, [clearFlyoutTimer])
+  const restoreRailFocus = useRef(false)
+  useLayoutEffect(() => {
+    if (flyout || !restoreRailFocus.current) return
+    restoreRailFocus.current = false
+    const opener = headerOpener
+      ? column.current?.ownerDocument.querySelector<HTMLElement>('[data-sidebar-opener]')
+      : column.current?.querySelector<HTMLElement>('[data-sidebar-toggle]')
+    if (opener && !isBehindModal(opener)) focusWithoutRing(opener, { preventScroll: true })
+  }, [flyout, headerOpener])
+  useEffect(() => {
+    if (!flyout || railFlyout === 'closing') return
+    const dismiss = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isBehindModal(column.current)) return
+      restoreRailFocus.current = column.current?.contains(document.activeElement) ?? false
+      closeFlyout()
+    }
+    window.addEventListener('keydown', dismiss)
+    return () => { window.removeEventListener('keydown', dismiss) }
+  }, [flyout, railFlyout, closeFlyout])
+  const enterColumn = (): void => {
+    overColumn.current = true
+    cancelLinger()
+    setPointerInside(true)
+    clearFlyoutTimer()
+    if (railFlyout === 'closing') {
+      restoreRailFocus.current = false
+      setRailFlyout('open')
+    }
+  }
+  const enterNavigation = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (railFlyout !== 'closed' || !flyoutEligible || event.pointerType === 'touch') return
+    flyoutTimer.current = window.setTimeout(() => {
+      flyoutTimer.current = undefined
+      setRailFlyout('open')
+    }, RAIL_FLYOUT_OPEN_MS)
+  }
+  const leaveColumn = (): void => {
+    overColumn.current = false
+    armLinger()
+    if (railFlyout === 'closing') return
+    clearFlyoutTimer()
+    if (railFlyout !== 'open') return
+    flyoutTimer.current = window.setTimeout(() => {
+      flyoutTimer.current = undefined
+      if (column.current?.contains(document.activeElement)) return
+      closeFlyout()
+    }, RAIL_FLYOUT_CLOSE_MS)
+  }
+  const leaveFocusedContent = (event: FocusEvent<HTMLDivElement>): void => {
+    if (!flyout || railFlyout === 'closing' || overColumn.current) return
+    const next = event.relatedTarget
+    if (next instanceof Node && event.currentTarget.contains(next)) return
+    closeFlyout()
+  }
+  const wide = flyout || drawer || (windowsTitlebar ? !collapsed : !collapsed || !settled)
   // Leaving is decided by the column's BOX, not by DOM containment, and only
   // while the bars are drawn. ui-settings renders its full-viewport panel as a
   // fixed-position DESCENDANT of this column, so a pointer moved onto that
@@ -277,7 +397,8 @@ export function SidebarRoot({
     })
   }
 
-  const darwinDesktop = isDarwinDesktop()
+  const showToggle = !collapsed || !headerOpener || drawer
+  const toggleInStrip = darwinDesktop && wide
   // Rail resting state is the whale mark; hovering swaps in the panel icon
   // (the expand affordance, figma sidebar-hover flow). Expanded it is a plain
   // panel icon.
@@ -314,19 +435,23 @@ export function SidebarRoot({
       aria-label={drawer ? t('navigation.label') : undefined}
       tabIndex={drawer ? -1 : undefined}
       className={clsx(
-        css.root, !wide && css.collapsed, !wide && animateRail.current && css.railIn,
-        !drawer && collapsed && wide && css.fading, !pointerInside && css.quietBars,
+        css.root, flyout && css.railFlyout, flyout && railFlyout === 'closing' && css.railFlyoutClosing,
+        !wide && css.collapsed, !wide && animateRail.current && css.railIn,
+        !flyout && !drawer && collapsed && wide && css.fading, !pointerInside && css.quietBars,
       )}
-      style={wide ? { width: !drawer && collapsed ? lastWideWidth.current : width } : undefined}
-      onPointerEnter={() => {
-        cancelLinger()
-        setPointerInside(true)
-      }}
-      onPointerLeave={() => { armLinger() }}
+      style={wide
+        ? { width: flyout ? Math.min(lastWideWidth.current, RAIL_FLYOUT_MAX_WIDTH) : !drawer && collapsed ? lastWideWidth.current : width }
+        : undefined}
+      onPointerEnter={enterColumn}
+      onPointerLeave={leaveColumn}
+      onBlur={leaveFocusedContent}
     >
       {/* macOS hiddenInset titlebar: the strip shares the row with the
           traffic lights and keeps the toggle at the sidebar's top-right. */}
-      {darwinDesktop && <div className={css.topStrip} data-window-drag>{toggle}</div>}
+      {toggleInStrip && <div className={css.topStrip} data-window-drag>{showToggle && toggle}</div>}
+      {/* On the rail that strip is bare window chrome: the drag target stays,
+          without taking a row of the icon column. */}
+      {darwinDesktop && !wide && <div className={css.railDragBand} data-window-drag aria-hidden="true" />}
       <div className={css.logoRow} data-window-drag>
         {/* Expanded, the brand doubles as a New Session shortcut while the
             access snapshot allows `session/create` — except on
@@ -375,7 +500,12 @@ export function SidebarRoot({
               </button>
             )
         })()}
-        {!darwinDesktop && toggle}
+        {!toggleInStrip && showToggle && toggle}
+        {!wide && !showToggle && (
+          <span className={css.railBrand} aria-hidden="true">
+            {renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24} /> })}
+          </span>
+        )}
       </div>
 
       {/* The label fades before the hover/focus shortcut, including on translucent backgrounds. */}
@@ -407,7 +537,8 @@ export function SidebarRoot({
         </div>
       )}
 
-      <div className={css.scrollRegion}>
+      <div className={css.scrollRegion} data-sidebar-navigation
+        onPointerEnter={enterNavigation} onPointerLeave={flyout ? undefined : clearFlyoutTimer}>
         <div
           ref={scrollHandoff.bindViewportRef}
           className={css.scrollArea}

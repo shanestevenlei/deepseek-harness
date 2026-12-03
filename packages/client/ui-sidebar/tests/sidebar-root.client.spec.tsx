@@ -419,6 +419,37 @@ describe('SidebarRoot shell', () => {
     expect(b.toggleSidebar).toHaveBeenCalledOnce()
   })
 
+  it('opens on sustained hover without toggling the pinned sidebar', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('hover: hover') }))
+    try {
+      const shell = mountShell({ collapsed: true, width: 56 })
+      const root = screen.getByTestId('region').closest<HTMLElement>('[class*="root"]')!
+      const navigation = root.querySelector('[data-sidebar-navigation]')!
+      fireEvent.pointerEnter(navigation)
+      act(() => { vi.advanceTimersByTime(100) })
+      fireEvent.pointerLeave(navigation)
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(shell.regionOwner().wide).toBe(false)
+      fireEvent.pointerEnter(navigation)
+      act(() => { vi.advanceTimersByTime(150) })
+      expect(shell.regionOwner().wide).toBe(true)
+      expect(root.style.width).toBe('280px')
+      fireEvent.pointerLeave(root)
+      act(() => { vi.advanceTimersByTime(100) })
+      fireEvent.pointerEnter(root)
+      act(() => { vi.advanceTimersByTime(220) })
+      expect(shell.regionOwner().wide).toBe(true)
+      fireEvent.keyDown(window, { key: 'Escape' })
+      expect(shell.regionOwner().wide).toBe(true)
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(shell.regionOwner().wide).toBe(false)
+      expect(shell.toggleSidebar).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('renders statically collapsed on a cold start (no crossfade classes)', () => {
     const b = mountShell({ collapsed: true })
     expect(b.regionOwner().wide).toBe(false)

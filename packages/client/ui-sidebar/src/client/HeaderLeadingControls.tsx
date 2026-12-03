@@ -1,4 +1,4 @@
-/** Window-chrome controls for the fully hidden sidebar (frame shell.leading seat). */
+/** Window-chrome controls for reopening the sidebar (frame shell.leading seat). */
 import {
   IconNewChatOutlineRegular, IconPanelLeftOutlineRegular, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -47,7 +47,7 @@ export function HeaderLeadingControls({
         <Tooltip label={t('session.new.label')} shortcutKeys={newShortcut?.keys} delayMs={500}>
           <button
             type="button"
-            className={css.iconButton}
+            className={`${css.iconButton} ${css.newSession}`}
             aria-label={t('session.new.label')}
             aria-keyshortcuts={newShortcut?.aria}
             onClick={() => {

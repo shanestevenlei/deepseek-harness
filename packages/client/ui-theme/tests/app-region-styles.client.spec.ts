@@ -80,6 +80,11 @@ const CHROME_ROWS: readonly ChromeRow[] = [
   },
   {
     file: SIDEBAR,
+    selector: '.railDragBand',
+    markup: 'client/ui-sidebar/src/client/SidebarRoot.tsx',
+  },
+  {
+    file: SIDEBAR,
     selector: '.logoRow',
     markup: 'client/ui-sidebar/src/client/SidebarRoot.tsx',
     height: ['height', '60px'],

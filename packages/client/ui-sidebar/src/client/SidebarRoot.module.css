@@ -25,7 +25,7 @@
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
-:global([data-animating]:not([data-dragging])) .root {
+:global([data-animating]:not([data-dragging])) .root:where(:not(.railFlyout)) {
   transition: width var(--ds-transition-duration-slow) var(--ds-ease-in-out);
 }
 
@@ -40,6 +40,64 @@
    the whale's box (24px to the 24-wide whale glyph itself). */
 .root.collapsed {
   padding: 18px 10px 6px;
+}
+
+/* macOS: the traffic lights reach x 72 — wider than the 56px rail — so the
+   band above the icon column is the window's drag surface (.railDragBand,
+   marked `data-window-drag` in markup). The band's 22px carries the column's
+   18px top padding past the lights, putting the first 36px control box at
+   y 40. A fullscreen window has no lights and no band. */
+:global([data-platform='darwin']:not([data-fullscreen])) .root.collapsed .railDragBand {
+  height: 22px;
+}
+
+/* The rail's window-drag band; its height comes from the darwin rule above. */
+.railDragBand {
+  flex: none;
+  margin: 0 -10px;
+}
+
+/* Hover card: the settled rail widens into a floating copy of the expanded
+   sidebar. It is fixed against the viewport because the frame's grid track
+   stays at the rail width — opening the card never reflows the conversation,
+   and the card's own box is the whole hover target, so the pointer can travel
+   from an icon into the list without leaving the column. The rail keeps the
+   window's translucent tint; the card paints an opaque elevated surface.
+   The frame’s header opener and overlay layer sit above the card. */
+.railFlyout {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 18;
+  overflow: hidden;
+  border-radius: 0 var(--dsw-radius-lg) var(--dsw-radius-lg) 0;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsw-elevation-panel);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .railFlyout {
+    animation: flyout-in var(--ds-transition-duration) var(--ds-ease-in-out);
+    transition: opacity var(--ds-transition-duration) var(--ds-ease-in-out),
+      translate var(--ds-transition-duration) var(--ds-ease-in-out);
+  }
+
+  .railFlyoutClosing {
+    opacity: 0;
+    translate: -8px 0;
+  }
+}
+
+@keyframes flyout-in {
+  from {
+    opacity: 0;
+    translate: -8px 0;
+  }
+}
+
+:global([data-platform='darwin']) .railFlyout {
+  background: var(--dsw-alias-bg-layer-1);
 }
 
 /* The brand stays in the sidebar; fixed caption controls survive zero-width collapse. */
@@ -392,6 +450,11 @@
   }
 }
 
+.railBrand {
+  width: 36px;
+}
+
+.railBrand,
 .railMark {
   display: inline-flex;
   align-items: center;

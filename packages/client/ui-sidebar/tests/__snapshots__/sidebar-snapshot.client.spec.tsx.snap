@@ -65,6 +65,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
     </div>
     <div
       class="scrollRegion"
+      data-sidebar-navigation="true"
     >
       <div
         class="scrollArea"
@@ -230,6 +231,7 @@ exports[`sidebar shell snapshots > renders Windows caption controls in expanded 
     </div>
     <div
       class="scrollRegion"
+      data-sidebar-navigation="true"
     >
       <div
         class="scrollArea"
@@ -356,6 +358,7 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
     </div>
     <div
       class="scrollRegion"
+      data-sidebar-navigation="true"
     >
       <div
         class="scrollArea"
@@ -521,6 +524,7 @@ exports[`sidebar shell snapshots > renders the expanded column (wordmark, capsul
     </div>
     <div
       class="scrollRegion"
+      data-sidebar-navigation="true"
     >
       <div
         class="scrollArea"
@@ -687,6 +691,7 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
     </div>
     <div
       class="scrollRegion"
+      data-sidebar-navigation="true"
     >
       <div
         class="scrollArea"

@@ -24,6 +24,11 @@
   cursor: pointer;
 }
 
+/* The desktop rail already exposes New Session below the brand. */
+:global([data-platform='darwin'] [data-sidebar-collapsed]:not([data-sidebar-drawer])) .newSession {
+  display: none;
+}
+
 @media (hover: hover) {
   .iconButton:hover {
     background: var(--dsw-alias-interactive-bg-hover);

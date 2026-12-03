@@ -80,6 +80,56 @@ it.each(['light', 'dark'] as const)('keeps the macOS drawer opaque and excludes 
   }
 })
 
+it.each(['light', 'dark'] as const)('opens the macOS rail over the conversation in %s mode', async (colorScheme) => {
+  const scaffold = await launchWebScaffold()
+  try {
+    const browser = await chromium.launch()
+    try {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 720 }, colorScheme, locale: 'en-US' })
+      await page.goto(scaffold.authenticatedUrl)
+      const collapse = page.getByRole('button', { name: 'Collapse sidebar', exact: true })
+      await collapse.waitFor()
+      await page.evaluate(() => { document.documentElement.dataset.platform = 'darwin' })
+      await collapse.click()
+      const sidebar = page.locator('[data-slot="sidebar"]')
+      const track = sidebar.locator('..')
+      const headerToggle = page.locator('[data-shell-leading]').getByRole('button', { name: 'Open sidebar', exact: true })
+      await headerToggle.waitFor({ timeout: 5000 })
+      await expect.poll(async () => (await track.boundingBox())?.width).toBe(56)
+      const rail = await track.boundingBox()
+      const openerBox = await headerToggle.boundingBox()
+      expect(openerBox).toMatchObject({ x: 88, y: 11 })
+      const root = sidebar.locator(':scope > *').first()
+      const sidebarWidth = () => root.evaluate(el => el.getBoundingClientRect().width)
+      const hoverNavigation = async (): Promise<void> => {
+        await page.mouse.move(400, 180)
+        await sidebar.locator('[data-sidebar-navigation]').hover({ position: { x: 15, y: 70 } })
+      }
+      await hoverNavigation()
+      await expect.poll(sidebarWidth, { timeout: 5000 }).toBe(280)
+      expect(await track.boundingBox()).toEqual(rail)
+      expect(await headerToggle.boundingBox()).toEqual(openerBox)
+      expect(await root.evaluate(el => getComputedStyle(el).animationName)).not.toBe('none')
+      await page.mouse.move(150, 180)
+      expect(await page.evaluate(() => Boolean(document.elementFromPoint(150, 180)?.closest('[data-slot="sidebar"]')))).toBe(true)
+      await page.keyboard.press('Escape')
+      await expect.poll(sidebarWidth, { timeout: 5000 }).toBeLessThanOrEqual(56)
+      await hoverNavigation()
+      await expect.poll(sidebarWidth, { timeout: 5000 }).toBe(280)
+      await page.mouse.move(400, 180)
+      await expect.poll(sidebarWidth, { timeout: 5000 }).toBeLessThanOrEqual(56)
+      await hoverNavigation()
+      await expect.poll(sidebarWidth, { timeout: 5000 }).toBe(280)
+      await headerToggle.click()
+      await expect.poll(async () => (await track.boundingBox())?.width).toBe(280)
+    } finally {
+      await browser.close()
+    }
+  } finally {
+    await scaffold.close()
+  }
+})
+
 it('hides a collapsed rail immediately when it becomes a drawer', async () => {
   const scaffold = await launchWebScaffold({
     extraOverlayPath: fileURLToPath(new URL('./pin-browse-picker.overlay.yml', import.meta.url)),
