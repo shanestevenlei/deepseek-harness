@@ -86,15 +86,15 @@ interface Channel {
  * Session is the truth and a cached value never outranks it. A key the store
  * has never seen reads `undefined` (capability absent). Faces are identity-stable
  * per key (create-on-demand, cached) so the React side binds each exactly
- * once; the store-level channel (`subscribeAny`) serves coarse consumers (the
- * manager's list projection reads the `title` key).
+ * once. The owner receives the changed key synchronously to invalidate
+ * derived snapshots before readers can observe the new value.
  */
 export class ProjectionValueStore {
   private readonly rows = new Map<string, Row>()
   private readonly channels = new Map<string, Channel>()
   private valuesCache: Readonly<Partial<SessionProjectionMap>> | undefined
-  /** Coarse any-key channel (no snapshot cache to rebuild: reads hit rows directly). */
-  private readonly anyNotifier = new Notifier(() => {})
+  /** @param onChange - owner callback for an accepted write or removal, after the key's value changes. */
+  constructor(private readonly onChange?: (key: string) => void) {}
 
   /**
    * Key-addressed bare observable face (the useProjection resolution path).
@@ -138,16 +138,6 @@ export class ProjectionValueStore {
       ))
     }
     return this.valuesCache
-  }
-
-  /**
-   * Subscribe to any-key changes (microtask-batched) — the manager's list
-   * rebuild channel.
-   * @param listener - change callback.
-   * @returns the unsubscribe function.
-   */
-  subscribeAny(listener: () => void): () => void {
-    return this.anyNotifier.subscribe(listener)
   }
 
   /**
@@ -222,7 +212,7 @@ export class ProjectionValueStore {
   private changed(key: string): void {
     this.valuesCache = undefined
     this.channels.get(key)?.notifier.markDirty()
-    this.anyNotifier.markDirty()
+    this.onChange?.(key)
   }
 
   private channel(key: string): Channel {

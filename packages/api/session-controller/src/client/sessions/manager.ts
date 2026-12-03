@@ -55,7 +55,13 @@ export interface SessionListSnapshot {
   phase: SessionListPhase
   error: RemoteFailure | null
   projectionsBySession: Readonly<Record<SessionId, SessionProjectionSnapshot>>
+}
 
+interface VersionedSessionListSnapshot extends SessionListSnapshot {
+  /** Monotonic revision of this manager's list snapshot. */
+  revision: number
+  /** Child timing rows that changed since the immediately preceding snapshot. */
+  timingPatch?: { baseRevision: number; ids: readonly SessionId[] }
 }
 
 /**
@@ -117,14 +123,24 @@ export class SessionManager {
   private readonly projectionInflight = new Map<SessionId, ProjectionInflight>()
 
 
-  private listSnapshotCache: SessionListSnapshot
+  private listSnapshotCache: VersionedSessionListSnapshot
   /** Entry-identity cache (reference stability): list rebuilds reuse the previous entry
    *  object when every field matches — wire refreshes mint all-new summary objects, so identity
    *  must be recovered by value or every SessionListItem memo misses on every refresh. */
   private entryCache = new Map<SessionId, SessionListEntry>()
   private itemsCache: readonly SessionListEntry[] = []
+  private readonly itemIndices = new Map<SessionId, number>()
+  private fullListDirty = false
+  private readonly timingChanges = new Set<SessionId>()
+  private revision = 0
   private readonly notifier = new Notifier(() => {
-    this.listSnapshotCache = this.buildListSnapshot()
+    if (this.fullListDirty) {
+      this.listSnapshotCache = this.buildListSnapshot()
+      this.fullListDirty = false
+    } else {
+      this.listSnapshotCache = this.patchListTiming()
+    }
+    this.timingChanges.clear()
   })
 
   /** @param remote - generated Remote namespaces used by catalog and history readers. */
@@ -318,15 +334,19 @@ export class SessionManager {
   private projectionStore(sessionId: SessionId): ProjectionValueStore {
     let store = this.projectionStores.get(sessionId)
     if (store === undefined) {
-      store = new ProjectionValueStore()
-      const projections = store
-      store.subscribeAny(() => {
-        // Newer history or control metadata corrects a resident Session's stale list hint.
-        if (projections.values().sessionListMetadata?.blank === false) {
+      const projections = new ProjectionValueStore((key) => {
+        if (this.disposed || this.projectionStores.get(sessionId) !== projections) return
+        if (key === 'subagentTiming') {
+          this.timingChanges.add(sessionId)
+          this.notifier.markDirty()
+          return
+        }
+        if (key === 'sessionListMetadata' && projections.values().sessionListMetadata?.blank === false) {
           this.sessions.get(sessionId)?.handleBlank(false)
         }
-        this.notifier.markDirty()
+        this.markListDirty()
       })
+      store = projections
       this.projectionStores.set(sessionId, store)
     }
     return store
@@ -345,7 +365,7 @@ export class SessionManager {
     const store = this.projectionStore(sessionId)
     const initialValues = store.values()
     this.projectionLoads.set(sessionId, { state: 'loading', error: null })
-    this.notifier.markDirty()
+    this.markListDirty()
     const operation = (async () => {
       try {
         const result = await this.remote.session.projections({ sessionId }, controller.signal)
@@ -381,7 +401,7 @@ export class SessionManager {
       } finally {
         if (!controller.signal.aborted) {
           this.projectionInflight.delete(sessionId)
-          this.notifier.markDirty()
+          this.markListDirty()
         }
       }
     })()
@@ -399,7 +419,7 @@ export class SessionManager {
     const established = this.summaries
     const mutations: SessionListMutation[] = []
     this.listMutations = mutations
-    this.notifier.markDirty()
+    this.markListDirty()
     this.listInflight = (async () => {
       try {
         const result = await this.remote.session.list({})
@@ -451,7 +471,7 @@ export class SessionManager {
         if (this.listMutations === mutations) {
           this.listMutations = null
           this.listInflight = null
-          this.notifier.markDirty()
+          this.markListDirty()
         }
       }
     })()
@@ -583,7 +603,7 @@ export class SessionManager {
     if (this.disposed) return
     this.listMutations?.push(mutation)
     this.summaries = applyMutation(this.summaries, mutation)
-    this.notifier.markDirty()
+    this.markListDirty()
   }
 
   // ---- Subscription API (for useSessionList) ----
@@ -601,7 +621,7 @@ export class SessionManager {
    * Cached list snapshot (rebuilt lazily when dirty with no listeners).
    * @returns the cached reference (stable until the next flush).
    */
-  getListSnapshot(): SessionListSnapshot {
+  getListSnapshot(): VersionedSessionListSnapshot {
     this.notifier.ensureFresh()
     return this.listSnapshotCache
   }
@@ -629,7 +649,6 @@ export class SessionManager {
     const store = this.projectionStore(frame.sessionId)
     const seq = SessionSeq(frame.seq)
     for (const change of frame.changes) store.apply(change.key, change.val, seq)
-    this.notifier.markDirty()
   }
 
   private replaceControlBaseline(baseline: SessionControlBaseline): void {
@@ -639,7 +658,7 @@ export class SessionManager {
       const asOfSeq = sessionSeqCursor(block.asOfSeq)
       store.seed({ ...block, asOfSeq })
     }
-    this.notifier.markDirty()
+    this.markListDirty()
   }
 
   /**
@@ -750,7 +769,43 @@ export class SessionManager {
     for (const parentSessionId of parents) void this.refreshProjections(parentSessionId)
   }
 
-  private buildListSnapshot(): SessionListSnapshot {
+  private markListDirty(): void {
+    this.fullListDirty = true
+    this.notifier.markDirty()
+  }
+
+  private patchListTiming(): VersionedSessionListSnapshot {
+    const previous = this.listSnapshotCache
+    const ids = [...this.timingChanges]
+    const projectionsBySession = { ...previous.projectionsBySession }
+    let items: SessionListEntry[] | undefined
+    for (const id of ids) {
+      const store = this.projectionStores.get(id)
+      if (store === undefined) continue
+      const values = store.values()
+      Object.defineProperty(projectionsBySession, id, {
+        value: this.projectionSnapshot(id, values), configurable: true, enumerable: true, writable: true,
+      })
+      const index = this.itemIndices.get(id)
+      if (index === undefined) continue
+      const cached = this.itemsCache[index]
+      if (cached === undefined) continue
+      const row = { ...cached, projectionValues: values }
+      items ??= [...this.itemsCache]
+      items[index] = row
+      this.entryCache.set(id, row)
+    }
+    if (items !== undefined) this.itemsCache = items
+    return {
+      ...previous,
+      items: this.itemsCache,
+      projectionsBySession,
+      revision: ++this.revision,
+      timingPatch: { baseRevision: previous.revision, ids },
+    }
+  }
+
+  private buildListSnapshot(): VersionedSessionListSnapshot {
     const merged: TitledSessionSummary[] = this.summaries.map((summary) => {
       // List rows read the generic 'title' projection key (host-computed unit
       // value; there is no dedicated title frame).
@@ -786,17 +841,26 @@ export class SessionManager {
       if (!itemIds.has(id)) this.entryCache.delete(id)
     }
     const sameOrder = items.length === this.itemsCache.length && items.every((e, i) => e === this.itemsCache[i])
-    if (!sameOrder) this.itemsCache = items
+    if (!sameOrder) {
+      this.itemsCache = items
+      this.itemIndices.clear()
+      items.forEach((item, index) => { this.itemIndices.set(item.sessionId, index) })
+    }
     return {
+      revision: ++this.revision,
       items: this.itemsCache,
       state: this.listState,
       phase: this.listPhase,
       error: this.listError,
       projectionsBySession: Object.fromEntries([...this.projectionStores].map(([sessionId, store]) => [
         sessionId,
-        { values: store.values(), state: 'idle', error: null, ...this.projectionLoads.get(sessionId) },
+        this.projectionSnapshot(sessionId, store.values()),
       ])),
     }
+  }
+
+  private projectionSnapshot(id: SessionId, values: SessionProjectionSnapshot['values']): SessionProjectionSnapshot {
+    return { values, state: 'idle', error: null, ...this.projectionLoads.get(id) }
   }
 }
 

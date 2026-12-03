@@ -157,19 +157,18 @@ describe('Session projection value semantics', () => {
   })
 
   it('notifies the key face on change (batched) and not on dropped applications', async () => {
-    const store = new ProjectionValueStore()
+    const changed: string[] = []
+    const store = new ProjectionValueStore(key => changed.push(key))
     let keyTicks = 0
-    let anyTicks = 0
     store.faceOf('test/marks').subscribe(() => { keyTicks += 1 })
-    store.subscribeAny(() => { anyTicks += 1 })
     store.apply('test/marks', { marks: ['a'] }, SessionSeq(5))
+    expect(changed).toEqual(['test/marks'])
     await Promise.resolve()
     expect(keyTicks).toBe(1)
-    expect(anyTicks).toBe(1)
     store.apply('test/marks', { marks: ['replay'] }, SessionSeq(3))
+    expect(changed).toEqual(['test/marks'])
     await Promise.resolve()
     expect(keyTicks).toBe(1)
-    expect(anyTicks).toBe(1)
   })
 
   it('faces are identity-stable per key (the React binding cache premise)', () => {

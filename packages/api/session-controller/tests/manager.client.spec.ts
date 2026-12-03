@@ -657,6 +657,79 @@ describe('list lifecycle', () => {
     expect(manager.projectionValues(S1)).toMatchObject({ sessionListMetadata: { blank: false, lastPromptAt: 1200 } })
   })
 
+  it('updates child timing without rebuilding the catalog or replacing unrelated rows', async ({ mock, remote }) => {
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    remote.session.list.mockResolvedValue(ok({ items: [summary(S1), summary(S2)] }))
+    await manager.refreshList()
+    manager.handleControlFrame({
+      type: 'projection', sessionId: S1, seq: 1,
+      changes: [{ key: 'subagentTiming', val: { settledMs: 0, active: { since: 1, through: 1 } } }],
+    })
+    await Promise.resolve()
+    const initial = manager.getListSnapshot()
+    const rebuild = vi.spyOn(manager, 'buildListSnapshot' as never)
+    const published = Promise.withResolvers<undefined>()
+    const stop = manager.subscribe(() => { published.resolve(undefined) })
+    onTestFinished(stop)
+
+    const timing = { settledMs: 0, active: { since: 1, through: 2001 } }
+    manager.handleControlFrame({
+      type: 'projection', sessionId: S1, seq: 2,
+      changes: [{ key: 'subagentTiming', val: timing }],
+    })
+    await published.promise
+    const current = manager.getListSnapshot()
+    expect(current.items[0]?.projectionValues?.subagentTiming).toEqual(timing)
+    expect(current.projectionsBySession[S1]?.values.subagentTiming).toEqual(timing)
+    expect(current.items[1]).toBe(initial.items[1])
+    expect(rebuild).not.toHaveBeenCalled()
+  })
+
+  it('publishes timing for a catalog-only child and reconciles timing mixed with structural changes', async ({ mock, start }) => {
+    mock.load(sessionWorld)
+    const client = await start()
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const sessions = new ClientSessions(ctx, client.ctx.remote)
+    sessions.handleControlFrame({
+      type: 'projection', sessionId: S1, seq: 1,
+      changes: [{ key: 'subagentCatalog', val: [{ id: S2, createdAt: 1, mode: 'one-shot', label: 'Worker' }] }],
+    })
+    await Promise.resolve()
+    const initial = sessions.list.getSnapshot()
+    expect(initial.byId[S2]?.displayTitle).toBe('Worker')
+    expect(initial.ids).not.toContain(S2)
+
+    const active = { settledMs: 0, active: { since: 1, through: 2001 } }
+    sessions.handleControlFrame({
+      type: 'projection', sessionId: S2, seq: 2,
+      changes: [{ key: 'subagentTiming', val: active }],
+    })
+    await Promise.resolve()
+    const running = sessions.list.getSnapshot()
+    expect(running.ids).toBe(initial.ids)
+    expect(running.byId[S2]?.projectionValues?.subagentTiming).toEqual(active)
+    expect(running.projectionsBySession[S1]).toBe(initial.projectionsBySession[S1])
+
+    const completed = { settledMs: 2500, lastTurnCompleted: true }
+    sessions.handleControlFrame({
+      type: 'projection', sessionId: S2, seq: 3,
+      changes: [{ key: 'subagentTiming', val: completed }, { key: 'title', val: 'Worker result' }],
+    })
+    await Promise.resolve()
+    const finished = sessions.list.getSnapshot()
+    expect(finished.byId[S2]?.displayTitle).toBe('Worker result')
+    expect(finished.byId[S2]?.projectionValues?.subagentTiming).toEqual(completed)
+
+    sessions.handleControlFrame({
+      type: 'projection', sessionId: S2, seq: 2,
+      changes: [{ key: 'subagentTiming', val: active }],
+    })
+    await Promise.resolve()
+    expect(sessions.list.getSnapshot()).toBe(finished)
+  })
+
   it('fills cold titles from the list rows\' projections block as cached values', async ({ mock, remote }) => {
     const manager = makeManager(mock, remote)
     // A push frame landed before the list: S2's title is a sequenced value.
@@ -886,7 +959,7 @@ describe('subagent catalogs', () => {
         },
         activate: true, assistantStream: true,
         maxMessages: 500,
-        turnWindow: { minMessages: 50, minTurns: 2 },
+        turnWindow: { minMessages: 20, minTurns: 2 },
       },
     ])
     expect(mock.log.requests('session/page')).toEqual([])

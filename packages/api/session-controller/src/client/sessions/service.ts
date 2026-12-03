@@ -263,6 +263,7 @@ export class ClientSessions implements ISessions {
   /** Stable per-id sources retained for the Client root lifetime, including across generation replacement. */
   private readonly retainObservers = new Map<SessionId, RetentionObserver>()
   private readonly scopeDrops = new Set<Promise<void>>()
+  private projectedListRevision: number | undefined
   private closed = false
 
   /**
@@ -277,7 +278,7 @@ export class ClientSessions implements ISessions {
     this.list = createSnapshotStore<SessionListState>({
       ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
     })
-    const disposeManagerProjection = this.manager.subscribe(() => { this.projectList() })
+    const disposeManagerProjection = this.manager.subscribe(() => { this.projectList(true) })
     rootCtx.effect(() => async () => {
       this.closed = true
       disposeManagerProjection()
@@ -634,12 +635,27 @@ export class ClientSessions implements ISessions {
     return record
   }
 
-  /** Project the manager's list snapshot into the store (title derivation is display-only). */
-  private projectList(): void {
-    const previousById = this.list.getSnapshot().byId
-    const {
-      items, phase, projectionsBySession,
-    } = this.manager.getListSnapshot()
+  /** Project manager publications and local scope or retention changes into the list. */
+  private projectList(fromManager = false): void {
+    const previous = this.list.getSnapshot()
+    const snapshot = this.manager.getListSnapshot()
+    const { items, phase, projectionsBySession, revision, timingPatch } = snapshot
+    const previousRevision = this.projectedListRevision
+    this.projectedListRevision = revision
+    if (fromManager && previousRevision === revision) return
+    if (fromManager && timingPatch !== undefined && timingPatch.baseRevision === previousRevision) {
+      let byId = previous.byId
+      for (const id of timingPatch.ids) {
+        const row = previous.byId[id]
+        const projection = projectionsBySession[id]
+        if (row === undefined || projection === undefined || !Object.hasOwn(previous.byId, id)) continue
+        if (byId === previous.byId) byId = { ...byId }
+        byId[id] = { ...row, projectionValues: projection.values }
+      }
+      this.list.set({ ...previous, byId, projectionsBySession })
+      return
+    }
+    const previousById = previous.byId
     const ids: SessionId[] = []
     const byId: Record<SessionId, SessionSummary> = {}
     for (const entry of items) {
